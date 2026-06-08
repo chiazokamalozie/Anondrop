@@ -2759,19 +2759,60 @@ const E2EMessenger = ({ user, db, appId }) => {
     setAddingContact(true);
     setStatusMsg('');
     try {
+      // Force correct formatting to avoid case sensitivity issues
+      let searchName = newContactName.trim();
+      if (searchName.toLowerCase().startsWith('anon-')) {
+        const parts = searchName.split('-');
+        if (parts.length === 2) {
+          searchName = `Anon-${parts[1].toUpperCase()}`;
+        }
+      }
+
       // Search Firestore dm_keys for the anonName
-     
       const keysRef = collection(db, 'artifacts', appId, 'public', 'data', 'dm_keys');
-      const q = query(keysRef, where('anonName', '==', newContactName.trim()));
+      const q = query(keysRef, where('anonName', '==', searchName));
       const snap = await getDocs(q);
-      if (snap.empty) { setStatusMsg('User not found. They must be online at least once.'); setAddingContact(false); return; }
-      const contactDoc = snap.docs[0];
-      const contactUid = contactDoc.id;
+      
+      if (snap.empty) { 
+        setStatusMsg('User not found. Check ID and try again.'); 
+        setAddingContact(false); 
+        return; 
+      }
+
+      // If user's session rotated, they may have multiple keys. Get the most recent one.
+      let latestDoc = snap.docs[0];
+      let maxTime = latestDoc.data().updatedAt || 0;
+      snap.docs.forEach(d => {
+        const t = d.data().updatedAt || 0;
+        if (t > maxTime) { maxTime = t; latestDoc = d; }
+      });
+
+      const contactUid = latestDoc.id;
       if (contactUid === user.uid) { setStatusMsg("You can't message yourself."); setAddingContact(false); return; }
-      if (contacts.find(c => c.uid === contactUid)) { setStatusMsg('Already in contacts.'); setAddingContact(false); return; }
-      setContacts(prev => [...prev, { anonName: newContactName.trim(), uid: contactUid }]);
+
+      // Update contact if they exist with an old UID, or add new
+      const existingContactIndex = contacts.findIndex(c => c.anonName === searchName);
+      if (existingContactIndex !== -1) {
+        const existing = contacts[existingContactIndex];
+        if (existing.uid === contactUid) {
+          setStatusMsg('Already in contacts.');
+          setAddingContact(false);
+          return;
+        } else {
+          // Update their UID to the new one (session rotated)
+          setContacts(prev => {
+            const updated = [...prev];
+            updated[existingContactIndex] = { ...updated[existingContactIndex], uid: contactUid };
+            return updated;
+          });
+          setStatusMsg('Contact updated to their latest secure session.');
+        }
+      } else {
+        setContacts(prev => [...prev, { anonName: searchName, uid: contactUid }]);
+        setStatusMsg('Contact added.');
+      }
+      
       setNewContactName('');
-      setStatusMsg('Contact added.');
     } catch (err) {
       setStatusMsg('Error: ' + err.message);
     }
